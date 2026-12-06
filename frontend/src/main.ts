@@ -1,7 +1,8 @@
 import './style.css';
-import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import hljs from 'highlight.js';
+import { renderMarkdownAsync } from './markdown-client';
+import { createProseCache } from './prose-cache';
+import type { ProseHTML } from './prose-cache';
 import { ReadFileAt, SaveFileAt, OpenFilesDialog, GetStartupPaths, GetUserHome, GetFileStats, SaveMarkdownDialog, SaveHTMLDialog, SavePDFDialog, ExportPDF, WatchFile, UnwatchFile } from '../wailsjs/go/main/App';
 import { Quit, WindowMinimise, WindowToggleMaximise, WindowFullscreen, WindowUnfullscreen, OnFileDrop, EventsOn } from '../wailsjs/runtime/runtime';
 
@@ -33,6 +34,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'toolbar.open': 'Abrir', 'toolbar.save': 'Guardar', 'toolbar.print': 'Imprimir',
     'toolbar.edit': 'Editar', 'toolbar.copy': 'Copiar', 'toolbar.theme': 'Tema', 'toolbar.fullscreen': 'Pantalla completa',
     'menu.help': 'Ayuda', 'menu.help.shortcuts': 'Atajos de teclado', 'menu.help.about': 'Acerca de',
+    'loading.text': 'Cargando documento…', 'render.error': 'No se pudo mostrar el documento.',
     'empty.text': 'Abre un archivo Markdown desde el gestor de archivos<br>o arrástralo a esta ventana.',
     'toast.copied': 'Copiado al portapapeles', 'toast.copiedText': 'Copiado (solo texto)',
     'toast.saved': 'Guardado ✓', 'toast.errorOpen': 'Error al abrir archivo', 'toast.errorSave': 'Error al guardar',
@@ -50,7 +52,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'shortcuts.zoomReset': 'Restablecer zoom', 'shortcuts.fullscreen': 'Pantalla completa',
     'shortcuts.closeMenu': 'Cerrar menú / modal',
     'shortcuts.closeTab': 'Cerrar pestaña',
-    'about.subtitle': 'Visor de Markdown minimalista', 'about.version': 'Versión 1.2.0',
+    'about.subtitle': 'Visor de Markdown minimalista', 'about.version': 'Versión 1.2.1',
     'about.built': 'Construido con Wails + Go',
     'settings.title': 'Configuración', 'settings.language': 'Idioma', 'settings.colorTheme': 'Tema de color',
     'settings.fullscreenShowUI': 'Mostrar barras en pantalla completa',
@@ -80,6 +82,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'toolbar.open': 'Open', 'toolbar.save': 'Save', 'toolbar.print': 'Print',
     'toolbar.edit': 'Edit', 'toolbar.copy': 'Copy', 'toolbar.theme': 'Theme', 'toolbar.fullscreen': 'Fullscreen',
     'menu.help': 'Help', 'menu.help.shortcuts': 'Keyboard shortcuts', 'menu.help.about': 'About',
+    'loading.text': 'Loading document…', 'render.error': 'Unable to display the document.',
     'empty.text': 'Open a Markdown file from the file manager<br>or drag it to this window.',
     'toast.copied': 'Copied to clipboard', 'toast.copiedText': 'Copied (text only)',
     'toast.saved': 'Saved ✓', 'toast.errorOpen': 'Error opening file', 'toast.errorSave': 'Error saving',
@@ -97,7 +100,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'shortcuts.zoomReset': 'Reset zoom', 'shortcuts.fullscreen': 'Fullscreen',
     'shortcuts.closeMenu': 'Close menu / modal',
     'shortcuts.closeTab': 'Close tab',
-    'about.subtitle': 'Minimalist Markdown viewer', 'about.version': 'Version 1.2.0',
+    'about.subtitle': 'Minimalist Markdown viewer', 'about.version': 'Version 1.2.1',
     'about.built': 'Built with Wails + Go',
     'settings.title': 'Settings', 'settings.language': 'Language', 'settings.colorTheme': 'Color theme',
     'settings.fullscreenShowUI': 'Show toolbars in fullscreen',
@@ -220,6 +223,10 @@ let activeTabPath: string | null = null;
 // WebKitGTK), dispara onscroll, y sobrescribe tab.scrollPos con 0.
 let isRestoringScroll = false;
 
+function isProseLoading(): boolean {
+  return document.getElementById('prose-content')?.getAttribute('aria-busy') === 'true';
+}
+
 function getActiveTab(): Tab | null {
   return tabs.find(t => t.path === activeTabPath) ?? null;
 }
@@ -283,6 +290,7 @@ let isFullscreen = false;
 let fullscreenShowUI: boolean = prefs.fullscreenShowUI;
 let openMenu: string | null = null;
 let untitledCounter = 0;
+let openingFiles = 0;
 
 function isUntitled(tab: Tab): boolean {
   return tab.path.startsWith('untitled:');
@@ -308,63 +316,6 @@ function newFile() {
   activeTabPath = syntheticPath;
   renderActive();
 }
-
-marked.setOptions({ gfm: true, breaks: true });
-
-const renderer = new marked.Renderer();
-
-// ─── Image href resolver ────────────────────────────────
-// Convierte URLs relativas (./img.png, img.png, /abs/img.png o file://...) en
-// rutas same-origin servidas por el AssetServer Go (/__local/?p=<absolute-path>).
-// URLs http(s)/data se devuelven intactas.
-function resolveImageHref(href: string): string {
-  if (!href) return '';
-  if (/^(https?:|data:|blob:)/i.test(href)) return href;
-  if (/^\/__local\//.test(href)) return href;
-
-  let abs = href;
-  if (href.startsWith('file://')) {
-    abs = decodeURIComponent(href.slice('file://'.length));
-  } else if (href.startsWith('/')) {
-    abs = href;
-  } else {
-    const tab = getActiveTab();
-    if (!tab || isUntitled(tab)) return href;
-    const baseDir = tab.path.replace(/[^/\\]+$/, '');
-    abs = baseDir + href.replace(/^\.\//, '');
-  }
-  return '/__local/?p=' + encodeURIComponent(abs);
-}
-
-const origImageRenderer = renderer.image;
-renderer.image = function (this: unknown, ...args: Parameters<typeof origImageRenderer>) {
-  const token = args[0] as { href?: string; title?: string | null; text?: string };
-  const newHref = resolveImageHref(token.href ?? '');
-  const safeAlt = (token.text ?? '').replace(/"/g, '&quot;');
-  const titleAttr = token.title ? ` title="${(token.title as string).replace(/"/g, '&quot;')}"` : '';
-  return `<img src="${newHref}" alt="${safeAlt}"${titleAttr} loading="lazy" decoding="async">`;
-};
-
-const origCodeRenderer = renderer.code;
-renderer.code = function (this: unknown, ...args: Parameters<typeof origCodeRenderer>) {
-  const token = args[0];
-  const lang = typeof token === 'object' && token !== null ? (token as { lang?: string }).lang : undefined;
-  const text = typeof token === 'object' && token !== null ? (token as { text?: string }).text ?? '' : String(token);
-
-  let highlighted: string;
-  if (lang && hljs.getLanguage(lang)) {
-    // Lenguaje conocido → rápido (lexer dirigido).
-    highlighted = hljs.highlight(text, { language: lang }).value;
-  } else if (text.length < 2000) {
-    // Auto-detect SOLO en bloques pequeños — highlightAuto es O(N·M) y bloquea WebKitGTK.
-    highlighted = hljs.highlightAuto(text).value;
-  } else {
-    // Bloques gigantes sin lenguaje → escape plano para no congelar la UI.
-    highlighted = escapeHtml(text);
-  }
-  return `<pre><code class="hljs${lang ? ` language-${lang}` : ''}">${highlighted}</code></pre>`;
-};
-marked.use({ renderer });
 
 const appEl = document.getElementById('app')!;
 
@@ -394,7 +345,9 @@ function resetRootScrollAfterLayout() {
 async function openPaths(paths: string[]) {
   const unique = [...new Set(paths)].filter(isSupportedFile);
   let nextActive: string | null = activeTabPath;
-
+  openingFiles++;
+  renderActive();
+  try {
   for (const path of unique) {
     const existing = tabs.find(t => t.path === path);
     if (existing) {
@@ -423,8 +376,11 @@ async function openPaths(paths: string[]) {
     }
   }
 
-  activeTabPath = nextActive;
-  renderActive();
+    activeTabPath = nextActive;
+  } finally {
+    openingFiles--;
+    renderActive();
+  }
 }
 
 // Paths we just wrote to disk — used to ignore self-triggered fsnotify events.
@@ -512,7 +468,7 @@ function confirmCloseTab(tab: Tab) {
 // ─── Tab UI state preservation ──────────────────────────
 function saveCurrentTabState() {
   const tab = getActiveTab();
-  if (!tab) return;
+  if (!tab || (tab.mode === 'view' && isProseLoading())) return;
 
   if (tab.mode === 'edit') {
     const editor = document.getElementById('editor') as HTMLTextAreaElement | null;
@@ -533,6 +489,7 @@ function restoreCurrentTabState() {
   const tab = getActiveTab();
   if (!tab) return;
 
+  if (tab.mode === 'view' && isProseLoading()) return;
   const targetScroll = tab.scrollPos;
   const restore = () => {
     if (activeTabPath !== tab.path) return;
@@ -728,6 +685,7 @@ function render() {
   bindRenderEvents();
   updateStatusBar();
   renderConflictBanner();
+  hydrateActiveProse();
   restoreCurrentTabState();
   syncSearchAfterRender();
   resetRootScrollAfterLayout();
@@ -749,25 +707,50 @@ function renderTabBar(): string {
 }
 
 function renderEmpty(): string {
+  if (openingFiles > 0) return `<div class="empty-state" role="status">${t('loading.text')}</div>`;
   return `<div class="empty-state"><div class="empty-state-icon">📄</div><div class="empty-state-text">${t('empty.text')}</div></div>`;
 }
 
-// Caché de HTML parseado por pestaña: evita re-parsear marked + DOMPurify
-// en cada cambio de pestaña o re-render que no cambia rawContent.
-const proseCache = new WeakMap<Tab, { src: string; html: string }>();
+// The cache deduplicates parsing and never lets an old response replace a new revision.
+const proseCache = createProseCache(renderMarkdownAsync, html => DOMPurify.sanitize(html));
+const mountedProse = new WeakMap<HTMLElement, { tab: Tab; source: string; path: string }>();
 
-function getProseHTML(tab: Tab): string {
-  const cached = proseCache.get(tab);
-  if (cached && cached.src === tab.rawContent) return cached.html;
-  const html = DOMPurify.sanitize(marked.parse(tab.rawContent) as string);
-  proseCache.set(tab, { src: tab.rawContent, html });
-  return html;
+function mountProse(prose: HTMLElement, tab: Tab, entry: ProseHTML) {
+  const mounted = mountedProse.get(prose);
+  if (mounted?.tab === tab && mounted.source === entry.source && mounted.path === entry.path) return false;
+  prose.innerHTML = entry.html;
+  prose.dataset.tabPath = tab.path;
+  prose.removeAttribute('aria-busy');
+  mountedProse.set(prose, { tab, source: entry.source, path: entry.path });
+  return true;
+}
+
+function hydrateActiveProse() {
+  const tab = getActiveTab();
+  const prose = document.getElementById('prose-content');
+  if (!tab || tab.mode !== 'view' || !prose) return;
+  const cached = proseCache.peek(tab);
+  if (cached) { mountProse(prose, tab, cached); return; }
+  const source = tab.rawContent;
+  const path = tab.path;
+  void proseCache.get(tab).then(entry => {
+    if (getActiveTab() !== tab || tab.mode !== 'view' || tab.rawContent !== entry.source || tab.path !== entry.path || document.getElementById('prose-content') !== prose) return;
+    if (!mountProse(prose, tab, entry)) return;
+    restoreCurrentTabState();
+    syncSearchAfterRender();
+    resetRootScrollAfterLayout();
+  }).catch(error => {
+    if (getActiveTab() !== tab || tab.mode !== 'view' || tab.rawContent !== source || tab.path !== path || proseCache.peek(tab) || document.getElementById('prose-content') !== prose) return;
+    prose.textContent = t('render.error');
+    prose.removeAttribute('aria-busy');
+    console.error('Markdown render failed:', error);
+  });
 }
 
 function renderContent(tab: Tab): string {
   document.documentElement.style.setProperty('--zoom', String(zoomLevel));
   if (tab.mode === 'view') {
-    return `<div class="container view-container"><div class="prose" id="prose-content" data-tab-path="${escapeAttr(tab.path)}">${getProseHTML(tab)}</div></div>`;
+    return `<div class="container view-container"><div class="prose" id="prose-content" aria-busy="true" data-tab-path="${escapeAttr(tab.path)}">${t('loading.text')}</div></div>`;
   } else {
     return `
       <div class="container edit-container">
@@ -1008,10 +991,13 @@ function renderActive() {
     const editorEl = contentEl.querySelector('#editor') as HTMLTextAreaElement | null;
 
     if (tab.mode === 'view' && proseEl) {
-      const fresh = getProseHTML(tab);
-      if (proseEl.dataset.tabPath !== tab.path || proseEl.innerHTML !== fresh) {
-        proseEl.innerHTML = fresh;
+      const cached = proseCache.peek(tab);
+      if (cached) mountProse(proseEl, tab, cached);
+      else if (mountedProse.get(proseEl)?.tab !== tab || mountedProse.get(proseEl)?.source !== tab.rawContent || mountedProse.get(proseEl)?.path !== tab.path) {
+        proseEl.textContent = t('loading.text');
         proseEl.dataset.tabPath = tab.path;
+        proseEl.setAttribute('aria-busy', 'true');
+        mountedProse.delete(proseEl);
       }
     } else if (tab.mode === 'edit' && editorEl) {
       if (editorEl.dataset.tabPath !== tab.path || editorEl.value !== tab.rawContent) {
@@ -1031,6 +1017,7 @@ function renderActive() {
   bindContentEvents();
   updateStatusBar();
   renderConflictBanner();
+  hydrateActiveProse();
   restoreCurrentTabState();
   syncSearchAfterRender();
   resetRootScrollAfterLayout();
@@ -1226,7 +1213,7 @@ function bindContentEvents() {
   const contentArea = document.getElementById('content-area');
   if (contentArea) {
     contentArea.onscroll = () => {
-      if (isRestoringScroll) return;
+      if (isRestoringScroll || isProseLoading()) return;
       const active = getActiveTab();
       if (active && active.mode !== 'edit') active.scrollPos = contentArea.scrollTop;
     };
@@ -1272,7 +1259,7 @@ function bindContentEvents() {
   const editor = document.getElementById('editor') as HTMLTextAreaElement | null;
   if (editor) {
     editor.onscroll = () => {
-      if (isRestoringScroll) return;
+      if (isRestoringScroll || isProseLoading()) return;
       const active = getActiveTab();
       if (active?.mode === 'edit') active.scrollPos = editor.scrollTop;
     };
@@ -1391,21 +1378,31 @@ function toggleMode() {
   renderActive();
 }
 
+async function readyActiveProse(): Promise<HTMLElement | null> {
+  const tab = getActiveTab();
+  if (!tab || tab.mode !== 'view') return null;
+  const entry = await proseCache.get(tab);
+  const prose = document.getElementById('prose-content');
+  if (!prose || getActiveTab() !== tab || tab.mode !== 'view' || tab.path !== entry.path || tab.rawContent !== entry.source) return null;
+  mountProse(prose, tab, entry);
+  return prose;
+}
+
 async function copyRichText() {
-  const proseEl = document.getElementById('prose-content');
-  if (!proseEl) return;
   try {
-    await navigator.clipboard.write([
-      new ClipboardItem({
-        'text/html': new Blob([proseEl.innerHTML], { type: 'text/html' }),
-        'text/plain': new Blob([proseEl.innerText], { type: 'text/plain' }),
-      }),
-    ]);
-    showToast(t('toast.copied'));
-  } catch {
-    await navigator.clipboard.writeText(proseEl.innerText);
-    showToast(t('toast.copiedText'));
-  }
+    const prose = await readyActiveProse();
+    if (!prose) return;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([prose.innerHTML], { type: 'text/html' }),
+        'text/plain': new Blob([prose.innerText], { type: 'text/plain' }),
+      })]);
+      showToast(t('toast.copied'));
+    } catch {
+      await navigator.clipboard.writeText(prose.innerText);
+      showToast(t('toast.copiedText'));
+    }
+  } catch { showToast(t('render.error')); }
 }
 
 async function saveActiveTab() {
@@ -1448,8 +1445,8 @@ async function saveAsActiveTab() {
   } catch { showToast(t('toast.errorSave')); }
 }
 
-function buildExportHTML(tab: Tab, opts: { forceLight?: boolean; forPDF?: boolean } = {}): string {
-  const renderedHTML = DOMPurify.sanitize(marked.parse(tab.rawContent) as string);
+async function buildExportHTML(tab: Tab, opts: { forceLight?: boolean; forPDF?: boolean } = {}): Promise<string> {
+  const renderedHTML = (await proseCache.get(tab)).html;
   const ct = colorThemes[opts.forceLight ? 'default' : currentColorTheme] || colorThemes['default'];
   const c = opts.forceLight ? ct.light : ct[theme];
 
@@ -1499,7 +1496,7 @@ async function exportHTML() {
     const htmlName = (isUntitled(tab) ? t('untitled') : tab.name.replace(/\.(md|markdown|mkd|txt)$/i, '')) + '.html';
     const savePath = await SaveHTMLDialog(htmlName);
     if (!savePath) return;
-    const fullHTML = buildExportHTML(tab);
+    const fullHTML = await buildExportHTML(tab);
     await SaveFileAt(savePath, fullHTML);
     showToast(t('toast.exported'));
   } catch { showToast(t('toast.errorSave')); }
@@ -1513,14 +1510,14 @@ async function exportPDF() {
     const savePath = await SavePDFDialog(pdfName);
     if (!savePath) return;
     showToast(t('toast.exportingPDF'));
-    const html = buildExportHTML(tab, { forceLight: true, forPDF: true });
+    const html = await buildExportHTML(tab, { forceLight: true, forPDF: true });
     await ExportPDF(savePath, html);
     showToast(t('toast.exported'));
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('no_browser')) {
       showToast(t('toast.noBrowser'));
-      window.print();
+      await printDocument();
     } else {
       showToast(t('toast.errorSave'));
     }
@@ -1553,8 +1550,13 @@ function showToast(message: string) {
   setTimeout(() => toast.classList.remove('show'), 2000);
 }
 
-function printDocument() {
-  if (getActiveTab()) window.print();
+async function printDocument() {
+  const tab = getActiveTab();
+  if (!tab) return;
+  try {
+    if (tab.mode === 'view' && !await readyActiveProse()) return;
+    window.print();
+  } catch { showToast(t('render.error')); }
 }
 
 function hasAnyUnsavedChanges(): boolean {
@@ -1874,6 +1876,7 @@ function clearHighlights() {
 
 function executeSearch() {
   clearHighlights();
+  if (isProseLoading()) return;
   if (!searchState.query.trim()) return;
 
   const tab = getActiveTab();
@@ -1933,6 +1936,7 @@ function executeSearch() {
 }
 
 function navigateSearch(direction: number, isFirstRun = false, keepSearchFocus = false) {
+  if (isProseLoading()) return;
   const total = searchState.results.length;
   if (total === 0) return;
 
@@ -1981,6 +1985,12 @@ function updateSearchUI() {
 }
 
 function syncSearchAfterRender() {
+  if (isProseLoading()) {
+    searchState.results = [];
+    searchState.currentIndex = -1;
+    updateSearchUI();
+    return;
+  }
   if (!searchState.isActive) return;
   renderSearchBar();
   document.getElementById('search-bar')?.classList.add('visible');
@@ -2226,6 +2236,7 @@ function renderConflictBanner() {
 
 // ─── Init ───────────────────────────────────────────────
 async function init() {
+  render();
   try {
     userHome = await GetUserHome();
     const startupPaths = await GetStartupPaths();
@@ -2234,7 +2245,7 @@ async function init() {
       return;
     }
   } catch (err) { console.error('Init error:', err); }
-  render();
+  renderActive();
 }
 
 init();

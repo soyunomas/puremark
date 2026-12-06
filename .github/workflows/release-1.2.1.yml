@@ -1,0 +1,50 @@
+name: Release PureMark 1.2.1 (WebKitGTK 4.0)
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/release-1.2.1.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install build libraries
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev imagemagick
+      - name: Install Wails
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+      - name: Test frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+      - name: Build WebKitGTK 4.0 package
+        run: |
+          bash build-deb.sh 40
+          go test ./...
+          sha256sum puremark_1.2.1_amd64.deb > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > release-notes.md <<'NOTES'
+          PureMark 1.2.1 improves large-document opening with an immediate interface, background Markdown processing, bounded syntax autodetection, and asynchronous rendering protection.
+
+          Includes fixes for search and scroll while loading, relative images after Save As, and printing that waits for the document. Nineteen regression tests cover rendering, cache, worker and view state.
+
+          This release contains only the amd64 WebKitGTK 4.0 package, for Linux Mint 21 / Ubuntu 22.04 with libwebkit2gtk-4.0-37.
+
+          Close PureMark before installing:
+          sudo apt install ./puremark_1.2.1_amd64.deb
+          NOTES
+          gh release create v1.2.1 puremark_1.2.1_amd64.deb SHA256SUMS --target "$GITHUB_SHA" --title "PureMark 1.2.1 — Faster large-document opening" --notes-file release-notes.md

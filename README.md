@@ -4,7 +4,7 @@ A clean, native Markdown viewer and editor for Linux built with [Wails](https://
 
 Designed for reading notes, studying, and presenting documents with maximum readability.
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg) ![Go](https://img.shields.io/badge/Go-1.23-00ADD8.svg) ![Version](https://img.shields.io/badge/version-1.2.0-green.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg) ![Go](https://img.shields.io/badge/Go-1.23-00ADD8.svg) ![Version](https://img.shields.io/badge/version-1.2.1-green.svg)
 
 ![Screenshot](./image.png)
 
@@ -65,12 +65,12 @@ Designed for reading notes, studying, and presenting documents with maximum read
 
 ### Option A: `.deb` package (recommended)
 
-PureMark 1.2.0 is published in two WebKit variants. Pick the package that matches the WebKit version shipped by your distribution:
+PureMark supports building packages for two WebKit variants. Pick the package that matches the WebKit version shipped by your distribution:
 
 | Package | Distro | WebKit ABI |
 |---|---|---|
-| `puremark_1.2.0_amd64.deb` | Linux Mint 21, Ubuntu 22.04, Debian 12 | `libwebkit2gtk-4.0-37` |
-| `puremark_1.2.0_amd64_webkit41.deb` | Linux Mint 22, Ubuntu 24.04 | `libwebkit2gtk-4.1-0` |
+| `puremark_1.2.1_amd64.deb` | Linux Mint 21, Ubuntu 22.04, Debian 12 | `libwebkit2gtk-4.0-37` |
+| `puremark_1.2.1_amd64_webkit41.deb` | Linux Mint 22, Ubuntu 24.04 | `libwebkit2gtk-4.1-0` |
 
 If you are not sure, check which runtime library is available:
 
@@ -83,9 +83,9 @@ Use the 4.0 package when your system has `libwebkit2gtk-4.0-37`. Use the 4.1 pac
 Download from [Releases](https://github.com/soyunomas/puremark/releases) and install:
 
 ```bash
-sudo dpkg -i puremark_1.2.0_amd64.deb          # WebKitGTK 4.0
+sudo dpkg -i puremark_1.2.1_amd64.deb          # WebKitGTK 4.0
 # or
-sudo dpkg -i puremark_1.2.0_amd64_webkit41.deb # WebKitGTK 4.1
+sudo dpkg -i puremark_1.2.1_amd64_webkit41.deb # WebKitGTK 4.1
 ```
 
 This will:
@@ -151,8 +151,8 @@ make deb-all  # Both packages
 
 Generated packages are written to the project directory:
 
-- `puremark_1.2.0_amd64.deb`
-- `puremark_1.2.0_amd64_webkit41.deb`
+- `puremark_1.2.1_amd64.deb`
+- `puremark_1.2.1_amd64_webkit41.deb`
 
 ## Usage
 
@@ -249,3 +249,16 @@ puremark/
 ## License
 
 MIT
+
+## Large documents
+
+PureMark 1.2.1 mounts the interface before loading documents and processes Markdown in a background worker when supported by the webview. The highlighter is loaded separately from the interface. Automatic language detection has a per-document budget; explicit fence languages are preferred, and very large code blocks remain complete as plain, escaped text.
+
+To run regression tests:
+
+```bash
+cd frontend
+npm ci
+npm test
+npm run build
+```

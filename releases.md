@@ -2,6 +2,31 @@
 
 ---
 
+## v1.2.1 — Faster large-document opening
+
+- Display the application shell immediately while files load.
+- Parse Markdown and highlight code in a background worker; provide a deferred fallback for WebKitGTK configurations that cannot start workers.
+- Bound automatic language detection across each document and render very large code blocks as escaped text.
+- Load syntax highlighting separately from the initial interface bundle.
+- Reuse sanitized HTML for viewing and HTML/PDF export.
+- Preserve per-tab state and ignore obsolete asynchronous rendering results.
+- Resolve relative images using the originating document, including after Save As.
+- Add regression tests for rendering budgets, concurrent requests, stale results, fallback behavior and worker responsiveness.
+
+## Linux package
+
+`puremark_1.2.1_amd64.deb` targets Linux Mint 21 / Ubuntu 22.04 with `libwebkit2gtk-4.0-37`.
+
+Install after closing PureMark:
+
+```bash
+sudo apt install ./puremark_1.2.1_amd64.deb
+```
+
+Tested: frontend unit/worker tests, TypeScript/Vite production build, Go package build/tests and Debian package metadata/linkage. Full graphical WebKitGTK smoke testing is limited by the build environment's display/sandbox restrictions; verify the installed application with a representative document before publishing the release.
+
+---
+
 ## v1.2.0 — File Management, Enhanced Editor & PDF Export
 
 New file management capabilities, an expanded formatting toolbar, native PDF export, and immersive fullscreen mode.

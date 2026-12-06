@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ─── Config ───────────────────────────────────────────
 APP_NAME="puremark"
-VERSION="1.2.0"
+VERSION="1.2.1"
 ARCH="amd64"
 MAINTAINER="soyunomas <https://github.com/soyunomas/puremark>"
 DESCRIPTION="PureMark — Elegant Markdown Viewer for Linux"
@@ -37,7 +37,7 @@ echo "🔨 Building binary against webkit2gtk-${WEBKIT/4/4.}…"
 cd "$SCRIPT_DIR"
 # Limpiamos siempre el binario para forzar recompilación con tags correctos.
 rm -f "${SCRIPT_DIR}/build/bin/${APP_NAME}"
-wails build ${WAILS_TAGS}
+wails build ${WAILS_TAGS} -m -nosyncgomod
 
 BINARY="${SCRIPT_DIR}/build/bin/${APP_NAME}"
 if [ ! -f "$BINARY" ]; then
@@ -52,8 +52,9 @@ case "$WEBKIT:$LINKED" in
     40:libwebkit2gtk-4.0.so.37) ;;
     41:libwebkit2gtk-4.1.so.0) ;;
     *)
-        echo "⚠️  Aviso: el binario no está enlazado contra la ABI esperada para WEBKIT=$WEBKIT."
+        echo "❌ El binario no está enlazado contra la ABI esperada para WEBKIT=$WEBKIT."
         echo "   Asegúrate de tener instalado libwebkit2gtk-${WEBKIT/4/4.}-dev en el sistema de build."
+        exit 1
         ;;
 esac
 
